@@ -4,7 +4,7 @@ Get your data syncing in minutes — no engineers required.
 
 Zero-to-Synced is an AI agent that talks to everyday business people in plain English and handles the entire Fivetran pipeline setup for them: finding connectors, gathering credentials, creating connections, pruning schemas, and handing off a ready-to-query dataset.
 
-**Live:** https://zero2synced.fly.dev
+> **Status:** The hosted Fly.io demo (`https://zero2synced.fly.dev`) is currently down/paused for now — you can run the full app locally or via Docker using the setup instructions below.
 
 ---
 
@@ -97,7 +97,10 @@ fly secrets set \
 fly deploy -a zero2synced
 ```
 
-See [DEPLOY.md](DEPLOY.md) for full details and optional secrets (`GEMINI_MODEL`, `S3_BUCKET`, `FERNET_KEY`).
+Optional secrets you can also configure via `fly secrets set`:
+- `GEMINI_MODEL` — override the default Gemini model
+- `S3_BUCKET` — S3 bucket for CSV/Excel ingestion
+- `FERNET_KEY` — encryption key for storing user Fivetran credentials at rest
 
 ---
 
@@ -135,3 +138,9 @@ The conversation follows a fixed 7-phase flow: **Understand → Check Destinatio
 ├── fly.toml
 └── requirements.txt
 ```
+
+---
+
+## License
+
+MIT — see [LICENSE](LICENSE).
