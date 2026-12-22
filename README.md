@@ -1,5 +1,7 @@
 # Zero-to-Synced
 
+[![CI](https://github.com/kenakeny/zero2synced/actions/workflows/ci.yml/badge.svg)](https://github.com/kenakeny/zero2synced/actions/workflows/ci.yml)
+
 Get your data syncing in minutes — no engineers required.
 
 Zero-to-Synced is an AI agent that talks to everyday business people in plain English and handles the entire Fivetran pipeline setup for them: finding connectors, gathering credentials, creating connections, pruning schemas, and handing off a ready-to-query dataset.
