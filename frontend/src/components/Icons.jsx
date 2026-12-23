@@ -22,3 +22,15 @@ export const SheetIcon = () => (
     <path d="M3 9h18M3 15h18M9 3v18" />
   </svg>
 );
+
+export const StopIcon = () => (
+  <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor">
+    <rect x="5" y="5" width="14" height="14" rx="2.5" />
+  </svg>
+);
+
+export const TrashIcon = () => (
+  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+    <path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14" />
+  </svg>
+);

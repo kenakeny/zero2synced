@@ -6,6 +6,8 @@ from dataclasses import dataclass
 
 import pandas as pd
 
+from .transcript import UPLOAD_NOTE
+
 
 @dataclass
 class ParsedFile:
@@ -49,7 +51,7 @@ def upload_to_s3(csv_bytes: bytes, key: str) -> str | None:
 def build_agent_notification(filename: str, parsed: ParsedFile, s3_uri: str | None) -> str:
     cols = ", ".join(parsed.columns)
     msg = (
-        f"[SYSTEM NOTE] The user just uploaded a file: {filename} "
+        f"{UPLOAD_NOTE}{filename} "
         f"({parsed.row_count} rows; columns: {cols}). "
         f"Sample rows: {parsed.sample_rows[:3]}. "
     )

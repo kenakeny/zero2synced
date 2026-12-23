@@ -26,6 +26,7 @@ PROTECTED = {
     "DELETE /api/fivetran/disconnect",
     "GET /api/sessions",
     "POST /api/sessions",
+    "DELETE /api/sessions/{session_id}",
     "GET /api/sessions/{session_id}/history",
     "GET /api/sessions/{session_id}/files",
     "POST /api/sessions/{session_id}/files",

@@ -1,6 +1,6 @@
-import { PlusIcon } from "./Icons.jsx";
+import { PlusIcon, TrashIcon } from "./Icons.jsx";
 
-export default function Sidebar({ sessions, activeId, onSelect, onNew, user, onLogout, onDisconnectFivetran }) {
+export default function Sidebar({ busy, onClose, sessions, activeId, onSelect, onDelete, onNew, user, onLogout, onDisconnectFivetran }) {
   return (
     <aside className="sidebar">
       <div className="brand">
@@ -9,27 +9,45 @@ export default function Sidebar({ sessions, activeId, onSelect, onNew, user, onL
           Zero-to-Synced
           <small>pipeline agent</small>
         </div>
+        <button className="mobile-nav" onClick={onClose}>Back</button>
       </div>
 
-      <button className="new-chat" onClick={onNew}>
+      <button disabled={busy} className="new-chat" onClick={onNew}>
         <PlusIcon /> New chat
       </button>
 
-      <div className="rail-label">Sessions</div>
+      <div className="rail-label">Chats</div>
       <div className="session-list">
         {sessions.length === 0 ? (
-          <div className="sidebar-empty">No sessions yet.</div>
+          <div className="sidebar-empty">No chats yet.</div>
         ) : (
           sessions.map((s) => (
-            <button
+            <div
               key={s.session_id}
-              className={"session-item" + (s.session_id === activeId ? " active" : "")}
-              onClick={() => onSelect(s.session_id)}
-              title={s.title}
+              className={"session-row" + (s.session_id === activeId ? " active" : "")}
             >
-              {s.title || "New chat"}
-              <span className="ago">{timeAgo(s.last_active)}</span>
-            </button>
+              <button
+                disabled={busy}
+                aria-current={s.session_id === activeId ? "page" : undefined}
+                className={"session-item" + (s.session_id === activeId ? " active" : "")}
+                onClick={() => onSelect(s.session_id)}
+                title={s.title}
+              >
+                <span className="session-title">{s.title || "New chat"}</span>
+                <span className="ago">{timeAgo(s.last_active)}</span>
+              </button>
+              {onDelete && (
+                <button
+                  disabled={busy}
+                  className="session-del"
+                  onClick={() => onDelete(s.session_id)}
+                  title="Delete chat"
+                  aria-label={`Delete ${s.title || "New chat"}`}
+                >
+                  <TrashIcon />
+                </button>
+              )}
+            </div>
           ))
         )}
       </div>
@@ -38,7 +56,7 @@ export default function Sidebar({ sessions, activeId, onSelect, onNew, user, onL
         <div className="ft-status">
           <span className="ft-dot" />
           <span className="ft-label">Fivetran connected</span>
-          <button className="ft-disconnect" onClick={onDisconnectFivetran}>
+          <button disabled={busy} className="ft-disconnect" onClick={onDisconnectFivetran}>
             Disconnect
           </button>
         </div>
@@ -64,9 +82,10 @@ export default function Sidebar({ sessions, activeId, onSelect, onNew, user, onL
 function timeAgo(iso) {
   if (!iso) return "";
   const then = new Date(iso).getTime();
+  if (Number.isNaN(then)) return "";
   const s = Math.max(0, (Date.now() - then) / 1000);
-  if (s < 60) return "just now";
-  if (s < 3600) return `${Math.floor(s / 60)}m ago`;
-  if (s < 86400) return `${Math.floor(s / 3600)}h ago`;
-  return `${Math.floor(s / 86400)}d ago`;
+  if (s < 60) return "Now";
+  if (s < 3600) return `${Math.floor(s / 60)}m`;
+  if (s < 86400) return `${Math.floor(s / 3600)}h`;
+  return `${Math.floor(s / 86400)}d`;
 }

@@ -101,6 +101,12 @@ export const api = {
     fetch(`${BASE}/api/sessions/${sid}/files`, { headers: authHeaders() }).then(
       handleResponse
     ),
+
+  deleteSession: (sid) =>
+    fetch(`${BASE}/api/sessions/${sid}`, {
+      method: "DELETE",
+      headers: authHeaders(),
+    }).then(handleResponse),
 };
 
 // --- SSE over fetch --------------------------------------------------------

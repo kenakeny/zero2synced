@@ -28,11 +28,18 @@ export default function App() {
   const [busy, setBusy] = useState(false);
   const [banner, setBanner] = useState(null);
 
+  const [loading, setLoading] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const view = useRef(0);
+  const follow = useRef(true);
+  const abortRef = useRef(null);
   const streamRef = useRef(null);
 
   const loadSessions = useCallback(async () => {
     try {
-      setSessions(await api.listSessions());
+      const account = token.get();
+      const list = await api.listSessions();
+      if (account === token.get()) setSessions(list);
     } catch (e) {
       setBanner("Couldn't reach the backend. Is the API running on :8000?");
     }
@@ -40,14 +47,7 @@ export default function App() {
 
   // Validate any stored token on load; log out automatically on 401 anywhere.
   useEffect(() => {
-    setUnauthorizedHandler(() => {
-      setUser(null);
-      setFtConnected(null);
-      setSessions([]);
-      setMessages([]);
-      setFiles([]);
-      setActiveId(null);
-    });
+    setUnauthorizedHandler(logout);
 
     (async () => {
       if (!token.get()) {
@@ -80,54 +80,78 @@ export default function App() {
   }, [user, loadSessions]);
 
   function logout() {
+    abortRef.current?.abort();
+    abortRef.current = null;
     token.clear();
+    newChat();
+    setBusy(false);
     setUser(null);
     setFtConnected(null);
     setSessions([]);
-    setMessages([]);
-    setFiles([]);
-    setActiveId(null);
-    setInput("");
+  }
+
+  function stopTurn() {
+    abortRef.current?.abort();
   }
 
   async function disconnectFivetran() {
     try {
       await fivetran.disconnect();
-    } catch {
-      /* ignore */
+    } catch (e) {
+      setBanner(`Couldn't disconnect Fivetran: ${e.message}`);
+      return;
     }
     setFtConnected(false);
-    setActiveId(null);
-    setMessages([]);
-    setFiles([]);
+    newChat();
   }
 
   // auto-scroll to the newest message
   useEffect(() => {
     const el = streamRef.current;
-    if (el) el.scrollTop = el.scrollHeight;
+    if (el && follow.current) el.scrollTop = el.scrollHeight;
   }, [messages]);
 
   async function selectSession(sid) {
+    setMenuOpen(false);
+    if (sid === activeId && !banner) return;
+    newChat();
+    const request = view.current;
     setActiveId(sid);
-    setMessages([]);
-    setFiles([]);
-    setBanner(null);
+    setLoading(true);
     try {
       const [hist, fileList] = await Promise.all([
         api.history(sid),
         api.listFiles(sid),
       ]);
-      setMessages(
-        hist.map((m) => ({ id: uid(), role: m.role, text: m.text }))
-      );
+      if (request !== view.current) return;
+      setMessages(hist.map((m) => ({ ...m, id: uid() })));
       setFiles(fileList);
+      const firstUser = hist.find((m) => m.role === "user")?.text;
+      if (firstUser) {
+        const title = firstUser.replace(/\s+/g, " ").trim().slice(0, 48);
+        if (title) {
+          setSessions((list) =>
+            list.map((s) =>
+              s.session_id === sid && s.title === "New chat" ? { ...s, title } : s
+            )
+          );
+        }
+      }
     } catch (e) {
-      setBanner(`Couldn't load this session: ${e.message}`);
+      if (request === view.current) {
+        newChat();
+        setBanner(`Couldn't load this session: ${e.message}`);
+      }
+    } finally {
+      if (request === view.current) setLoading(false);
     }
   }
 
   function newChat() {
+    view.current++;
+    follow.current = true;
+    setLoading(false);
+    setMenuOpen(false);
     setActiveId(null);
     setMessages([]);
     setFiles([]);
@@ -135,14 +159,27 @@ export default function App() {
     setBanner(null);
   }
 
-  async function ensureSession(firstMessage) {
+  async function deleteSession(sid) {
+    if (busy) return;
+    setBanner(null);
+    try {
+      await api.deleteSession(sid);
+      setSessions((list) => list.filter((s) => s.session_id !== sid));
+      if (sid === activeId) newChat();
+    } catch (e) {
+      setBanner(`Couldn't delete chat: ${e.message}`);
+    }
+  }
+
+  async function ensureSession(firstMessage, request) {
     if (activeId) return activeId;
     const { session_id } = await api.createSession();
+    if (request !== view.current) return;
     setActiveId(session_id);
     setSessions((s) => [
       {
         session_id,
-        title: firstMessage?.slice(0, 48) || "New chat",
+        title: firstMessage?.replace(/\s+/g, " ").trim().slice(0, 48) || "New chat",
         created_at: new Date().toISOString(),
         last_active: new Date().toISOString(),
       },
@@ -167,18 +204,20 @@ export default function App() {
   }
 
   // Shared streaming turn: creates an agent placeholder and applies SSE events.
-  async function streamTurn(invoke) {
+  async function streamTurn(invoke, request) {
     const agentId = uid();
     setMessages((m) => [
       ...m,
-      { id: agentId, role: "agent", text: "", streaming: true, tool: null },
+      { id: agentId, role: "agent", timestamp: Date.now() / 1000, text: "", streaming: true, tool: null },
     ]);
-    setBusy(true);
+    let finished = false;
 
     const patch = (fn) =>
       setMessages((m) => m.map((x) => (x.id === agentId ? fn(x) : x)));
 
     const onEvent = ({ event, data }) => {
+      if (view.current !== request) return;
+      if (event === "done" || event === "error") finished = true;
       if (event === "token") {
         patch((x) => ({ ...x, text: x.text + (data.text || "") }));
       } else if (event === "tool") {
@@ -188,7 +227,8 @@ export default function App() {
       } else if (event === "done") {
         patch((x) => ({
           ...x,
-          text: data.text && data.text.length ? data.text : x.text,
+          text: data.text || x.text || "No reply received. Please try again.",
+          error: !data.text && !x.text,
           streaming: false,
           tool: null,
         }));
@@ -205,55 +245,57 @@ export default function App() {
 
     try {
       await invoke(onEvent);
+      if (!finished) throw new Error("Reply interrupted. Please try again.");
     } catch (e) {
+      if (view.current !== request) return;
+      if (e?.name === "AbortError") {
+        patch((x) => ({
+          ...x,
+          text: x.text || "Stopped.",
+          streaming: false,
+          tool: null,
+        }));
+        return;
+      }
       patch((x) => ({
         ...x,
-        text: x.text || `Connection error: ${e.message}`,
-        error: !x.text,
+        text: [x.text, e.message].filter(Boolean).join("\n\n"),
+        error: true,
         streaming: false,
         tool: null,
       }));
-    } finally {
-      setBusy(false);
-      loadSessions();
     }
   }
 
-  async function sendText(text) {
+  async function sendTurn(text, file) {
     const trimmed = text.trim();
-    if (!trimmed || busy) return;
+    if (!trimmed || busy || loading) return;
+    const request = view.current;
+    const controller = new AbortController();
+    abortRef.current = controller;
+    setBusy(true);
     setBanner(null);
-    let sid;
+    follow.current = true;
     try {
-      sid = await ensureSession(trimmed);
+      const sid = await ensureSession(trimmed, request);
+      if (request !== view.current) return;
+      setMessages((m) => [...m, { id: uid(), role: "user", text: trimmed, timestamp: Date.now() / 1000 }]);
+      if (!file) setInput("");
+      await streamTurn((onEvent) => file
+        ? uploadFile(sid, file, { onEvent, signal: controller.signal })
+        : sendMessage(sid, trimmed, { onEvent, signal: controller.signal }), request);
+      if (file && request === view.current) {
+        const list = await api.listFiles(sid);
+        if (request === view.current) setFiles(list);
+      }
     } catch (e) {
-      setBanner(`Couldn't start a session: ${e.message}`);
-      return;
-    }
-    setMessages((m) => [...m, { id: uid(), role: "user", text: trimmed }]);
-    setInput("");
-    await streamTurn((onEvent) => sendMessage(sid, trimmed, { onEvent }));
-  }
-
-  async function uploadAndStream(file) {
-    if (busy) return;
-    setBanner(null);
-    let sid;
-    try {
-      sid = await ensureSession(`Uploaded ${file.name}`);
-    } catch (e) {
-      setBanner(`Couldn't start a session: ${e.message}`);
-      return;
-    }
-    setMessages((m) => [
-      ...m,
-      { id: uid(), role: "user", text: `Uploaded ${file.name}` },
-    ]);
-    await streamTurn((onEvent) => uploadFile(sid, file, { onEvent }));
-    try {
-      setFiles(await api.listFiles(sid)); // reconcile final status
-    } catch {
-      /* non-fatal */
+      if (request === view.current && e?.name !== "AbortError") setBanner(e.message);
+    } finally {
+      if (abortRef.current === controller) abortRef.current = null;
+      if (request === view.current) {
+        setBusy(false);
+        loadSessions();
+      }
     }
   }
 
@@ -263,7 +305,7 @@ export default function App() {
     (firstUserMsg && firstUserMsg.slice(0, 60)) ||
     activeSession?.title ||
     "New chat";
-  const showEmpty = !activeId && messages.length === 0;
+  const showEmpty = !loading && !busy && messages.length === 0;
 
   if (authChecking) {
     return (
@@ -296,11 +338,15 @@ export default function App() {
   }
 
   return (
-    <div className="app">
+    <div className={menuOpen ? "app menu-open" : "app"}
+      onKeyDown={(e) => { if (e.key === "Escape") setMenuOpen(false); }}>
       <Sidebar
+        busy={busy}
+        onClose={() => setMenuOpen(false)}
         sessions={sessions}
         activeId={activeId}
         onSelect={selectSession}
+        onDelete={deleteSession}
         onNew={newChat}
         user={user}
         onLogout={logout}
@@ -309,10 +355,9 @@ export default function App() {
 
       <main className="workspace">
         <header className="ws-header">
+          <button className="mobile-nav" onClick={() => setMenuOpen(true)}>Chats</button>
           <span className="ws-title">{headerTitle}</span>
-          <span className="status-dot">
-            <i /> live
-          </span>
+          {busy && <span className="status-dot" role="status"><i /> Working</span>}
         </header>
 
         <FileStrip files={files} />
@@ -329,14 +374,17 @@ export default function App() {
             </p>
             <div className="suggest">
               {SUGGESTIONS.map((s) => (
-                <button key={s} onClick={() => sendText(s)}>
+                <button key={s} onClick={() => sendTurn(s)}>
                   {s}
                 </button>
               ))}
             </div>
           </div>
         ) : (
-          <div className="stream" ref={streamRef}>
+          <div className="stream" ref={streamRef} onScroll={({ currentTarget: el }) => {
+            follow.current = el.scrollHeight - el.scrollTop - el.clientHeight < 64;
+          }}>
+            {loading && <p className="loading" role="status">Loading chat…</p>}
             <div className="stream-inner">
               {messages.map((m) => (
                 <Message key={m.id} msg={m} />
@@ -348,9 +396,11 @@ export default function App() {
         <Composer
           value={input}
           onChange={setInput}
-          onSend={() => sendText(input)}
-          onUpload={uploadAndStream}
-          busy={busy}
+          onSend={() => sendTurn(input)}
+          onStop={stopTurn}
+          onUpload={(file) => sendTurn(`Uploaded ${file.name}`, file)}
+          busy={busy || loading}
+          streaming={busy}
         />
       </main>
     </div>

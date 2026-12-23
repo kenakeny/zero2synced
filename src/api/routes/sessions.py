@@ -2,9 +2,10 @@ import uuid
 from fastapi import APIRouter, Request, HTTPException, Depends
 from sqlalchemy import text
 
-from ..db import get_engine
+from ..db import get_engine, backfill_session_title
 from ..auth import get_current_user, assert_session_owner
 from ..schemas import SessionInfo, HistoryMessage
+from ..transcript import chat_title, history_messages
 
 router = APIRouter(tags=["sessions"])
 
@@ -60,15 +61,37 @@ async def get_history(
     if session is None:
         raise HTTPException(status_code=404, detail="Session not found")
 
-    messages: list[HistoryMessage] = []
-    for event in session.events:
-        if not event.content or not event.content.parts:
-            continue
-        texts = [p.text for p in event.content.parts if getattr(p, "text", None)]
-        if not texts:
-            continue  # skip pure tool-call/result events
-        role = "user" if event.content.role == "user" else "agent"
-        messages.append(
-            HistoryMessage(role=role, text="\n".join(texts), timestamp=event.timestamp)
-        )
+    messages = history_messages(session.events)
+    if any(m["role"] == "user" for m in messages):
+        await backfill_session_title(session_id, chat_title(session.events, ""))
     return messages
+
+
+@router.delete("/sessions/{session_id}")
+async def delete_session(
+    session_id: str, request: Request, user_id: str = Depends(get_current_user)
+):
+    await assert_session_owner(session_id, user_id)
+
+    engine = get_engine()
+    async with engine.begin() as conn:
+        await conn.execute(
+            text("DELETE FROM uploads WHERE session_id = :sid"),
+            {"sid": session_id},
+        )
+        await conn.execute(
+            text("DELETE FROM app_sessions WHERE id = :sid AND user_id = :uid"),
+            {"sid": session_id, "uid": user_id},
+        )
+
+    service = request.app.state.session_service
+    if hasattr(service, "delete_session"):
+        try:
+            await service.delete_session(
+                app_name=APP_NAME, user_id=user_id, session_id=session_id
+            )
+        except Exception:
+            pass
+
+    request.app.state.session_locks.pop(session_id, None)
+    return {"deleted": True}

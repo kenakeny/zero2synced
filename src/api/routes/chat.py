@@ -1,27 +1,32 @@
 import json
+import logging
+
 from fastapi import APIRouter, Request, HTTPException, Depends
 from sse_starlette.sse import EventSourceResponse
-from sqlalchemy import text
 from google.genai import types
 from google.adk.agents.run_config import RunConfig, StreamingMode
 
-from ..db import get_engine
+from ..db import touch_session
 from ..auth import get_current_user, assert_session_owner
 from ..agent_pool import get_runner
 from ..schemas import ChatRequest
+from ..transcript import REPLY_GAP, chat_title, event_text
 from ..app import limiter
 
 router = APIRouter(tags=["chat"])
+logger = logging.getLogger(__name__)
 
 APP_NAME = "Zero-to-Synced"
 
 NOT_CONNECTED = "Connect your Fivetran account first to start syncing."
+AGENT_FAILED = "Something went wrong talking to the agent. Please try again."
 
 
 async def run_agent_turn(runner, session_id: str, message_text: str, user_id: str):
     """Yields SSE events: token / tool / done / error."""
     message = types.Content(role="user", parts=[types.Part(text=message_text)])
-    final_text = ""
+    replies: list[str] = []  # finished pieces of this turn's reply
+    gap = ""  # goes before the next streamed chunk if a piece already finished
 
     try:
         async for event in runner.run_async(
@@ -37,20 +42,22 @@ async def run_agent_turn(runner, session_id: str, message_text: str, user_id: st
                 yield {"event": "tool", "data": json.dumps(
                     {"name": resp.name, "status": "done"})}
 
-            if event.content and event.content.parts:
-                for part in event.content.parts:
-                    if getattr(part, "text", None):
-                        if event.partial:
-                            yield {"event": "token", "data": json.dumps(
-                                {"text": part.text})}
-                        elif event.is_final_response():
-                            final_text = part.text
+            chunk = event_text(event)
+            if not chunk:
+                continue
+            if event.partial:
+                yield {"event": "token", "data": json.dumps({"text": gap + chunk})}
+                gap = ""
+            else:
+                replies.append(chunk)
+                gap = REPLY_GAP
 
-        yield {"event": "done", "data": json.dumps({"text": final_text})}
+        yield {"event": "done", "data": json.dumps({"text": REPLY_GAP.join(replies)})}
 
-    except Exception as e:
-        yield {"event": "error", "data": json.dumps(
-            {"message": f"Something went wrong talking to the agent: {e}"})}
+    except Exception:
+        # Details stay in the server log: they can name projects, quotas and URLs.
+        logger.exception("Agent turn failed for session %s", session_id)
+        yield {"event": "error", "data": json.dumps({"message": AGENT_FAILED})}
 
 
 @router.post("/sessions/{session_id}/chat")
@@ -73,6 +80,9 @@ async def chat(
     if session is None:
         raise HTTPException(status_code=404, detail="Session not found")
 
+    # Before streaming: a failed or abandoned turn is still activity.
+    await touch_session(session_id, chat_title(session.events, body.message))
+
     from ..app import get_session_lock
     lock = get_session_lock(session_id)
 
@@ -80,11 +90,5 @@ async def chat(
         async with lock:
             async for sse_event in run_agent_turn(runner, session_id, body.message, user_id):
                 yield sse_event
-        engine = get_engine()
-        async with engine.begin() as conn:
-            await conn.execute(
-                text("UPDATE app_sessions SET last_active = now() WHERE id = :id"),
-                {"id": session_id},
-            )
 
     return EventSourceResponse(event_stream())

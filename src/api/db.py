@@ -4,6 +4,8 @@ import os
 from sqlalchemy.ext.asyncio import create_async_engine, AsyncEngine
 from sqlalchemy import text
 
+from .transcript import NEW_CHAT
+
 _engine: AsyncEngine | None = None
 
 DDL = """
@@ -66,6 +68,33 @@ def get_engine() -> AsyncEngine:
             get_db_url(), pool_pre_ping=True, connect_args={"ssl": True}
         )
     return _engine
+
+
+async def touch_session(session_id: str, title: str) -> None:
+    """Record activity on a chat, and name it if it's still unnamed."""
+    async with get_engine().begin() as conn:
+        await conn.execute(
+            text(
+                "UPDATE app_sessions SET last_active = CURRENT_TIMESTAMP, "
+                "title = CASE WHEN title = :unnamed THEN :title ELSE title END "
+                "WHERE id = :id"
+            ),
+            {"id": session_id, "title": title, "unnamed": NEW_CHAT},
+        )
+
+
+async def backfill_session_title(session_id: str, title: str) -> None:
+    """Name an older untitled chat on read without bumping last_active."""
+    if not title or title == NEW_CHAT:
+        return
+    async with get_engine().begin() as conn:
+        await conn.execute(
+            text(
+                "UPDATE app_sessions SET title = :title "
+                "WHERE id = :id AND title = :unnamed"
+            ),
+            {"id": session_id, "title": title, "unnamed": NEW_CHAT},
+        )
 
 
 async def init_tables() -> None:

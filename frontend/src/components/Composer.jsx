@@ -1,7 +1,7 @@
-import { useRef } from "react";
-import { SendIcon, ClipIcon } from "./Icons.jsx";
+import { useLayoutEffect, useRef } from "react";
+import { SendIcon, ClipIcon, StopIcon } from "./Icons.jsx";
 
-export default function Composer({ value, onChange, onSend, onUpload, busy }) {
+export default function Composer({ value, onChange, onSend, onStop, onUpload, busy, streaming }) {
   const fileRef = useRef(null);
   const taRef = useRef(null);
 
@@ -10,8 +10,12 @@ export default function Composer({ value, onChange, onSend, onUpload, busy }) {
     el.style.height = Math.min(el.scrollHeight, 180) + "px";
   };
 
+  useLayoutEffect(() => {
+    grow(taRef.current);
+  }, [value]);
+
   const handleKey = (e) => {
-    if (e.key === "Enter" && !e.shiftKey) {
+    if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
       e.preventDefault();
       if (!busy && value.trim()) onSend();
     }
@@ -45,25 +49,34 @@ export default function Composer({ value, onChange, onSend, onUpload, busy }) {
 
         <textarea
           ref={taRef}
+          aria-label="Message Zero-to-Synced"
           rows={1}
           placeholder="Describe the data you want to sync…"
           value={value}
-          disabled={busy}
-          onChange={(e) => {
-            onChange(e.target.value);
-            grow(e.target);
-          }}
+          readOnly={busy}
+          onChange={(e) => onChange(e.target.value)}
           onKeyDown={handleKey}
         />
 
-        <button
-          className="send-btn"
-          onClick={onSend}
-          disabled={busy || !value.trim()}
-          aria-label="Send message"
-        >
-          <SendIcon />
-        </button>
+        {streaming && onStop ? (
+          <button
+            className="send-btn stop-btn"
+            onClick={onStop}
+            title="Stop generating"
+            aria-label="Stop generating"
+          >
+            <StopIcon />
+          </button>
+        ) : (
+          <button
+            className="send-btn"
+            onClick={onSend}
+            disabled={busy || !value.trim()}
+            aria-label="Send message"
+          >
+            <SendIcon />
+          </button>
+        )}
       </div>
       <div className="composer-hint">
         <b>Enter</b> to send · <b>Shift+Enter</b> for a new line · attach a CSV/Excel to bring it in
