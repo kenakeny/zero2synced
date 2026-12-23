@@ -150,6 +150,7 @@ button { font-family: inherit; cursor: pointer; }
 }
 .session-row {
   display: flex;
+  flex: none;
   align-items: center;
   border-radius: var(--r-sm);
 }
