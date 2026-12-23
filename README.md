@@ -6,7 +6,7 @@ Get your data syncing in minutes — no engineers required.
 
 Zero-to-Synced is an AI agent that talks to everyday business people in plain English and handles the entire Fivetran pipeline setup for them: finding connectors, gathering credentials, creating connections, pruning schemas, and handing off a ready-to-query dataset.
 
-> **Status:** The hosted Fly.io demo (`https://zero2synced.fly.dev`) is currently down/paused for now — you can run the full app locally or via Docker using the setup instructions below.
+> **Live demo:** [zero2synced.fly.dev](https://zero2synced.fly.dev) (scales to zero when idle, so the first visit may take a few seconds to wake). You can also run it locally or via Docker using the instructions below.
 
 ---
 
@@ -128,14 +128,16 @@ The conversation follows a fixed 7-phase flow: **Understand → Check Destinatio
 │   │   ├── db.py             # Postgres engine + DDL
 │   │   ├── fivetran_store.py # Encrypted credential storage
 │   │   ├── ingestion.py      # CSV/Excel parsing + S3 upload
+│   │   ├── transcript.py     # Shared chat transcript & title formatting
 │   │   └── routes/
 │   │       ├── auth.py       # /api/auth/signup, login, me
 │   │       ├── chat.py       # /api/sessions/{id}/chat (SSE)
 │   │       ├── fivetran.py   # /api/fivetran/connect, disconnect
-│   │       ├── sessions.py   # /api/sessions CRUD
+│   │       ├── sessions.py   # /api/sessions list, create, history, delete
 │   │       └── uploads.py    # /api/sessions/{id}/files
 │   └── fivetran-mcp/         # Fivetran MCP server (git submodule)
 ├── frontend/                 # React + Vite
+├── tests/                    # Offline smoke & session chat tests
 ├── Dockerfile                # Multi-stage: Node builds UI → Python serves everything
 ├── fly.toml
 └── requirements.txt
@@ -145,4 +147,4 @@ The conversation follows a fixed 7-phase flow: **Understand → Check Destinatio
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+MIT + NO CLAUDE License (MITNC-1.0) — see [LICENSE](LICENSE).
