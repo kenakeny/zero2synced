@@ -3,9 +3,6 @@
 # toolset rather than spawning one per message.
 import asyncio
 
-from google.adk.runners import Runner
-
-from ..agent.agent import create_agent
 from .fivetran_store import get_credentials
 
 APP_NAME = "Zero-to-Synced"
@@ -34,11 +31,16 @@ async def get_runner(app, user_id: str):
             return None
 
         api_key, api_secret = creds
+        from google.adk.runners import Runner
+        from ..agent.agent import create_agent
+        from .app import get_session_service
+
         agent, toolset = await create_agent(api_key=api_key, api_secret=api_secret)
+        session_service = await get_session_service(app)
         runner = Runner(
             agent=agent,
             app_name=APP_NAME,
-            session_service=app.state.session_service,
+            session_service=session_service,
         )
         _pool[user_id] = {"runner": runner, "toolset": toolset}
         return runner

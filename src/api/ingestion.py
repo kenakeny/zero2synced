@@ -4,8 +4,6 @@ import io
 import os
 from dataclasses import dataclass
 
-import pandas as pd
-
 from .transcript import UPLOAD_NOTE
 
 
@@ -18,6 +16,8 @@ class ParsedFile:
 
 
 def parse_file(filename: str, raw: bytes) -> ParsedFile:
+    import pandas as pd
+
     name = filename.lower()
     if name.endswith((".xlsx", ".xls")):
         df = pd.read_excel(io.BytesIO(raw))

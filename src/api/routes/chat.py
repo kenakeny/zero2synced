@@ -3,8 +3,6 @@ import logging
 
 from fastapi import APIRouter, Request, HTTPException, Depends
 from sse_starlette.sse import EventSourceResponse
-from google.genai import types
-from google.adk.agents.run_config import RunConfig, StreamingMode
 
 from ..db import touch_session
 from ..auth import get_current_user, assert_session_owner
@@ -24,6 +22,9 @@ AGENT_FAILED = "Something went wrong talking to the agent. Please try again."
 
 async def run_agent_turn(runner, session_id: str, message_text: str, user_id: str):
     """Yields SSE events: token / tool / done / error."""
+    from google.genai import types
+    from google.adk.agents.run_config import RunConfig, StreamingMode
+
     message = types.Content(role="user", parts=[types.Part(text=message_text)])
     replies: list[str] = []  # finished pieces of this turn's reply
     gap = ""  # goes before the next streamed chunk if a piece already finished
@@ -74,7 +75,10 @@ async def chat(
     if runner is None:
         raise HTTPException(status_code=409, detail=NOT_CONNECTED)
 
-    session = await request.app.state.session_service.get_session(
+    from ..app import get_session_lock, get_session_service
+
+    session_service = await get_session_service(request.app)
+    session = await session_service.get_session(
         app_name=APP_NAME, user_id=user_id, session_id=session_id
     )
     if session is None:
@@ -83,7 +87,6 @@ async def chat(
     # Before streaming: a failed or abandoned turn is still activity.
     await touch_session(session_id, chat_title(session.events, body.message))
 
-    from ..app import get_session_lock
     lock = get_session_lock(session_id)
 
     async def event_stream():

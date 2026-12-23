@@ -34,7 +34,10 @@ async def upload_file(
             status_code=409, detail="Connect your Fivetran account first to start syncing."
         )
 
-    session = await request.app.state.session_service.get_session(
+    from ..app import get_session_lock, get_session_service
+
+    session_service = await get_session_service(request.app)
+    session = await session_service.get_session(
         app_name=APP_NAME, user_id=user_id, session_id=session_id
     )
     if session is None:
@@ -79,7 +82,6 @@ async def upload_file(
     notification = build_agent_notification(safe_name, parsed, s3_uri)
     await touch_session(session_id, chat_title(session.events, notification))
 
-    from ..app import get_session_lock
     lock = get_session_lock(session_id)
 
     async def event_stream():

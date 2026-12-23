@@ -14,9 +14,12 @@ APP_NAME = "Zero-to-Synced"
 
 @router.post("/sessions")
 async def create_session(request: Request, user_id: str = Depends(get_current_user)):
+    from ..app import get_session_service
+
     session_id = str(uuid.uuid4())
     # ADK isolates conversation state by user_id; use the real authenticated user.
-    await request.app.state.session_service.create_session(
+    session_service = await get_session_service(request.app)
+    await session_service.create_session(
         app_name=APP_NAME, user_id=user_id, session_id=session_id
     )
     engine = get_engine()
@@ -54,8 +57,11 @@ async def list_sessions(user_id: str = Depends(get_current_user)):
 async def get_history(
     session_id: str, request: Request, user_id: str = Depends(get_current_user)
 ):
+    from ..app import get_session_service
+
     await assert_session_owner(session_id, user_id)
-    session = await request.app.state.session_service.get_session(
+    session_service = await get_session_service(request.app)
+    session = await session_service.get_session(
         app_name=APP_NAME, user_id=user_id, session_id=session_id
     )
     if session is None:
@@ -84,7 +90,9 @@ async def delete_session(
             {"sid": session_id, "uid": user_id},
         )
 
-    service = request.app.state.session_service
+    from ..app import get_session_service
+
+    service = await get_session_service(request.app)
     if hasattr(service, "delete_session"):
         try:
             await service.delete_session(

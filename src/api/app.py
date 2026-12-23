@@ -25,7 +25,6 @@ if _sa_json and not os.getenv("GOOGLE_APPLICATION_CREDENTIALS"):
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
-from google.adk.sessions import DatabaseSessionService
 from slowapi import Limiter, _rate_limit_exceeded_handler
 from slowapi.util import get_remote_address
 from slowapi.errors import RateLimitExceeded
@@ -39,18 +38,43 @@ from .agent_pool import close_all  # noqa: E402
 APP_NAME = "Zero-to-Synced"
 
 
-@asynccontextmanager
-async def lifespan(app: FastAPI):
-    session_service = DatabaseSessionService(
-        db_url=get_db_url(), connect_args={"ssl": True}
-    )
+async def _warmup(app: FastAPI) -> None:
+    """Initialize ADK session service and DB tables without blocking port binding."""
+    from google.adk.sessions import DatabaseSessionService
+
+    if getattr(app.state, "session_service", None) is None:
+        app.state.session_service = DatabaseSessionService(
+            db_url=get_db_url(), connect_args={"ssl": True}
+        )
     await init_tables()
 
-    app.state.session_service = session_service
+
+async def get_session_service(app: FastAPI):
+    """Return the ADK session service, awaiting background warmup if still running."""
+    service = getattr(app.state, "session_service", None)
+    if service is not None:
+        return service
+    task = getattr(app.state, "warmup_task", None)
+    if task is not None:
+        await task
+        return app.state.session_service
+    await _warmup(app)
+    return app.state.session_service
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
     app.state.session_locks = {}  # session_id -> asyncio.Lock
+    app.state.session_service = None
+    # Warm up ADK + Neon Postgres in the background so Uvicorn binds :8080
+    # immediately and Fly's proxy doesn't time out during cold starts.
+    app.state.warmup_task = asyncio.create_task(_warmup(app))
 
     yield
 
+    task = getattr(app.state, "warmup_task", None)
+    if task and not task.done():
+        task.cancel()
     await close_all()  # shut down any per-user MCP subprocesses
 
 
