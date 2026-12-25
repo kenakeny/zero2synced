@@ -602,7 +602,7 @@ button { font-family: inherit; cursor: pointer; }
 
 /* ---- Auth screen -------------------------------------------------------- */
 .auth {
-  height: 100%;
+  min-height: 100dvh; /* grows, so a short screen scrolls instead of clipping the card */
   display: grid;
   place-items: center;
   padding: 24px;

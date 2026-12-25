@@ -1,7 +1,7 @@
 # FastAPI entrypoint. Agents are created per-user from each user's stored
 # Fivetran keys (see agent_pool), so we do NOT build a shared agent at startup.
 import asyncio
-import json
+import logging
 import os
 import tempfile
 from contextlib import asynccontextmanager
@@ -29,37 +29,55 @@ from slowapi import Limiter, _rate_limit_exceeded_handler
 from slowapi.util import get_remote_address
 from slowapi.errors import RateLimitExceeded
 
-limiter = Limiter(key_func=get_remote_address)
+logger = logging.getLogger(__name__)
+
+
+def client_ip(request: Request) -> str:
+    """On Fly every connection comes from its proxy, which passes on the real address.
+    Elsewhere anyone could send that header, so it's ignored."""
+    if os.getenv("FLY_APP_NAME"):
+        return request.headers.get("Fly-Client-IP") or get_remote_address(request)
+    return get_remote_address(request)
+
+
+limiter = Limiter(key_func=client_ip)
 
 from .db import init_tables, get_db_url  # noqa: E402
 from .routes import chat, sessions, uploads, auth, fivetran  # noqa: E402
-from .agent_pool import close_all  # noqa: E402
+from .agent_pool import close_all, stop_idle_forever  # noqa: E402
 
 APP_NAME = "Zero-to-Synced"
 
 
-async def _warmup(app: FastAPI) -> None:
-    """Initialize ADK session service and DB tables without blocking port binding."""
-    from google.adk.sessions import DatabaseSessionService
-
-    if getattr(app.state, "session_service", None) is None:
-        app.state.session_service = DatabaseSessionService(
-            db_url=get_db_url(), connect_args={"ssl": True}
-        )
-    await init_tables()
+_storage_lock = asyncio.Lock()
 
 
 async def get_session_service(app: FastAPI):
-    """Return the ADK session service, awaiting background warmup if still running."""
-    service = getattr(app.state, "session_service", None)
-    if service is not None:
-        return service
-    task = getattr(app.state, "warmup_task", None)
-    if task is not None:
-        await task
-        return app.state.session_service
-    await _warmup(app)
+    """Return the ADK session service, first creating it and our tables if needed."""
+    if getattr(app.state, "session_service", None) is None:
+        async with _storage_lock:
+            if getattr(app.state, "session_service", None) is None:
+                from google.adk.sessions import DatabaseSessionService
+
+                await init_tables()
+                # Set last: once it's there, requests assume the tables are too.
+                app.state.session_service = DatabaseSessionService(
+                    db_url=get_db_url(), connect_args={"ssl": True}
+                )
     return app.state.session_service
+
+
+async def _warmup(app: FastAPI) -> None:
+    """Get storage ready without blocking port binding, retrying while the DB is down."""
+    delay = 1
+    while True:
+        try:
+            await get_session_service(app)
+            return
+        except Exception:
+            logger.exception("Storage isn't ready; retrying in %ss", delay)
+            await asyncio.sleep(delay)
+            delay = min(delay * 2, 60)
 
 
 @asynccontextmanager
@@ -68,12 +86,14 @@ async def lifespan(app: FastAPI):
     app.state.session_service = None
     # Warm up ADK + Neon Postgres in the background so Uvicorn binds :8080
     # immediately and Fly's proxy doesn't time out during cold starts.
-    app.state.warmup_task = asyncio.create_task(_warmup(app))
+    tasks = [
+        asyncio.create_task(_warmup(app)),
+        asyncio.create_task(stop_idle_forever()),
+    ]
 
     yield
 
-    task = getattr(app.state, "warmup_task", None)
-    if task and not task.done():
+    for task in tasks:
         task.cancel()
     await close_all()  # shut down any per-user MCP subprocesses
 

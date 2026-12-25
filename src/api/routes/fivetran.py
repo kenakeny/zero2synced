@@ -8,6 +8,7 @@ from pydantic import BaseModel
 from ..auth import get_current_user
 from ..fivetran_store import save_credentials, delete_credentials, has_credentials
 from ..agent_pool import invalidate
+from ..app import limiter
 
 router = APIRouter(prefix="/fivetran", tags=["fivetran"])
 
@@ -46,6 +47,7 @@ async def status(user_id: str = Depends(get_current_user)):
 
 
 @router.post("/connect")
+@limiter.limit("10/minute")
 async def connect(
     body: FivetranKeys, request: Request, user_id: str = Depends(get_current_user)
 ):

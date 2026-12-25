@@ -7,7 +7,14 @@ import jwt
 from fastapi import Header, HTTPException
 from sqlalchemy import text
 
-JWT_SECRET = os.getenv("JWT_SECRET", "dev-insecure-secret-change-me")
+JWT_SECRET = os.getenv("JWT_SECRET", "")
+# The second value was a public default in this repo: anyone could forge logins with it.
+if JWT_SECRET in ("", "dev-insecure-secret-change-me"):
+    raise RuntimeError(
+        "JWT_SECRET is not set. Put a long random string in .env, or in "
+        "`fly secrets set` when deployed. To generate one: "
+        'python -c "import secrets; print(secrets.token_hex(32))"'
+    )
 JWT_ALG = "HS256"
 JWT_TTL_SECONDS = 60 * 60 * 24 * 7  # 7 days
 

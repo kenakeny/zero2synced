@@ -19,12 +19,18 @@ def parse_file(filename: str, raw: bytes) -> ParsedFile:
     import pandas as pd
 
     name = filename.lower()
-    if name.endswith((".xlsx", ".xls")):
-        df = pd.read_excel(io.BytesIO(raw))
-    elif name.endswith(".csv"):
-        df = pd.read_csv(io.BytesIO(raw))
-    else:
+    if not name.endswith((".csv", ".xlsx", ".xls")):
         raise ValueError(f"Unsupported file type: {filename}. Use CSV or Excel.")
+    try:
+        if name.endswith(".csv"):
+            df = pd.read_csv(io.BytesIO(raw))
+        else:
+            df = pd.read_excel(io.BytesIO(raw))
+    except Exception as e:  # each format's parser raises its own error types
+        raise ValueError(
+            f"Couldn't read {filename}. Check that it opens in Excel, then save it "
+            "again as CSV or .xlsx and re-upload."
+        ) from e
 
     if df.empty:
         raise ValueError("The file has no rows.")

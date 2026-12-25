@@ -6,7 +6,7 @@ from sse_starlette.sse import EventSourceResponse
 
 from ..db import touch_session
 from ..auth import get_current_user, assert_session_owner
-from ..agent_pool import get_runner
+from ..agent_pool import agent_turn, get_runner
 from ..schemas import ChatRequest
 from ..transcript import REPLY_GAP, chat_title, event_text
 from ..app import limiter
@@ -30,28 +30,29 @@ async def run_agent_turn(runner, session_id: str, message_text: str, user_id: st
     gap = ""  # goes before the next streamed chunk if a piece already finished
 
     try:
-        async for event in runner.run_async(
-            user_id=user_id,
-            session_id=session_id,
-            new_message=message,
-            run_config=RunConfig(streaming_mode=StreamingMode.SSE),
-        ):
-            for call in event.get_function_calls():
-                yield {"event": "tool", "data": json.dumps(
-                    {"name": call.name, "status": "running"})}
-            for resp in event.get_function_responses():
-                yield {"event": "tool", "data": json.dumps(
-                    {"name": resp.name, "status": "done"})}
+        async with agent_turn(user_id):
+            async for event in runner.run_async(
+                user_id=user_id,
+                session_id=session_id,
+                new_message=message,
+                run_config=RunConfig(streaming_mode=StreamingMode.SSE),
+            ):
+                for call in event.get_function_calls():
+                    yield {"event": "tool", "data": json.dumps(
+                        {"name": call.name, "status": "running"})}
+                for resp in event.get_function_responses():
+                    yield {"event": "tool", "data": json.dumps(
+                        {"name": resp.name, "status": "done"})}
 
-            chunk = event_text(event)
-            if not chunk:
-                continue
-            if event.partial:
-                yield {"event": "token", "data": json.dumps({"text": gap + chunk})}
-                gap = ""
-            else:
-                replies.append(chunk)
-                gap = REPLY_GAP
+                chunk = event_text(event)
+                if not chunk:
+                    continue
+                if event.partial:
+                    yield {"event": "token", "data": json.dumps({"text": gap + chunk})}
+                    gap = ""
+                else:
+                    replies.append(chunk)
+                    gap = REPLY_GAP
 
         yield {"event": "done", "data": json.dumps({"text": REPLY_GAP.join(replies)})}
 

@@ -1,3 +1,4 @@
+import asyncio
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -18,6 +19,8 @@ async def signup(request: Request, body: Credentials):
         raise HTTPException(status_code=400, detail="Password must be at least 8 characters.")
 
     email = body.email.lower()
+    # bcrypt is slow on purpose; in a thread it doesn't stall everyone's streams.
+    password_hash = await asyncio.to_thread(hash_password, body.password)
     engine = get_engine()
     async with engine.begin() as conn:
         exists = (
@@ -34,7 +37,7 @@ async def signup(request: Request, body: Credentials):
                 "INSERT INTO users (id, email, password_hash) "
                 "VALUES (:id, :email, :ph)"
             ),
-            {"id": user_id, "email": email, "ph": hash_password(body.password)},
+            {"id": user_id, "email": email, "ph": password_hash},
         )
 
     return AuthResponse(
@@ -55,7 +58,9 @@ async def login(request: Request, body: Credentials):
             )
         ).first()
 
-    if row is None or not verify_password(body.password, row.password_hash):
+    if row is None or not await asyncio.to_thread(
+        verify_password, body.password, row.password_hash
+    ):
         raise HTTPException(status_code=401, detail="Incorrect email or password.")
 
     return AuthResponse(

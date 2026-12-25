@@ -4,7 +4,7 @@
 // The browser's native EventSource only does GET (and can't send an auth
 // header), so we stream the response body with fetch() and parse SSE by hand.
 
-const BASE = import.meta.env.VITE_API_BASE || "";
+const BASE = import.meta.env?.VITE_API_BASE || "";
 const TOKEN_KEY = "z2s_token";
 
 // --- token storage ---------------------------------------------------------
@@ -24,21 +24,41 @@ function authHeaders(extra = {}) {
   return t ? { ...extra, Authorization: `Bearer ${t}` } : extra;
 }
 
-async function handleResponse(res) {
+// An Error with the server's explanation, plus `status` so callers can tell a
+// rejected login from a server that's briefly down.
+async function responseError(res) {
+  let detail;
+  try {
+    detail = (await res.json()).detail;
+  } catch {
+    /* ignore */
+  }
+  // Validation errors (422) arrive as a list of { msg }.
+  if (Array.isArray(detail)) detail = detail.map((d) => d.msg).join(" ");
+  if (res.status === 429) detail = "Too many requests. Wait a minute and try again.";
+  const error = new Error(detail || `Request failed (${res.status})`);
+  error.status = res.status;
+  return error;
+}
+
+// For requests made with a token, where a 401 means it's no longer valid.
+async function checkSession(res) {
   if (res.status === 401) {
     token.clear();
     onUnauthorized();
-    throw new Error("Your session expired. Please sign in again.");
+    const error = new Error("Your session expired. Please sign in again.");
+    error.status = 401;
+    throw error;
   }
-  if (!res.ok) {
-    let detail = "";
-    try {
-      detail = (await res.json()).detail;
-    } catch {
-      /* ignore */
-    }
-    throw new Error(detail || `Request failed (${res.status})`);
-  }
+  if (!res.ok) throw await responseError(res);
+  return res;
+}
+
+const handleResponse = async (res) => (await checkSession(res)).json();
+
+// For login and signup, where a 401 means the password was wrong.
+async function handleAuthResponse(res) {
+  if (!res.ok) throw await responseError(res);
   return res.json();
 }
 
@@ -49,14 +69,14 @@ export const auth = {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ email, password }),
-    }).then(handleResponse),
+    }).then(handleAuthResponse),
 
   login: (email, password) =>
     fetch(`${BASE}/api/auth/login`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ email, password }),
-    }).then(handleResponse),
+    }).then(handleAuthResponse),
 
   me: () =>
     fetch(`${BASE}/api/auth/me`, { headers: authHeaders() }).then(handleResponse),
@@ -113,7 +133,7 @@ export const api = {
 function parseFrame(raw) {
   let event = "message";
   const dataLines = [];
-  for (const line of raw.split("\n")) {
+  for (const line of raw.split(/\r?\n/)) {
     if (line.startsWith(":")) continue; // comment / keep-alive ping
     if (line.startsWith("event:")) event = line.slice(6).trim();
     else if (line.startsWith("data:")) dataLines.push(line.slice(5).replace(/^ /, ""));
@@ -137,20 +157,7 @@ async function streamPost(url, { body, isForm, onEvent, signal }) {
     signal,
   });
 
-  if (res.status === 401) {
-    token.clear();
-    onUnauthorized();
-    throw new Error("Your session expired. Please sign in again.");
-  }
-  if (!res.ok || !res.body) {
-    let detail = "";
-    try {
-      detail = (await res.json()).detail;
-    } catch {
-      /* ignore */
-    }
-    throw new Error(detail || `Request failed (${res.status})`);
-  }
+  await checkSession(res);
 
   const reader = res.body.getReader();
   const decoder = new TextDecoder();
@@ -170,6 +177,11 @@ async function streamPost(url, { body, isForm, onEvent, signal }) {
       if (frame) onEvent(frame);
     }
   }
+
+  // The last frame may lack its blank line. If it was cut off part-way its data
+  // isn't valid JSON, and the reply really was interrupted.
+  const last = parseFrame(buffer);
+  if (typeof last?.data === "object") onEvent(last);
 }
 
 export function sendMessage(sid, message, { onEvent, signal }) {

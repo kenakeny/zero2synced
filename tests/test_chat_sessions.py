@@ -9,13 +9,15 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from cryptography.fernet import Fernet
 from fastapi.testclient import TestClient
 from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.pool import NullPool
 
-from src.api.app import app
+from src.api.app import app, limiter
 from src.api import db
 from src.api.auth import get_current_user
+from src.api.fivetran_store import encrypt
 from src.api.routes import chat, uploads
 
 LONG_AGO = "2000-01-01 00:00:00"
@@ -29,6 +31,9 @@ CREATE TABLE uploads (
     id TEXT PRIMARY KEY, session_id TEXT NOT NULL, filename TEXT NOT NULL, s3_key TEXT,
     status TEXT NOT NULL, row_count INTEGER, columns TEXT,
     created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TABLE fivetran_credentials (
+    user_id TEXT PRIMARY KEY, api_key_enc TEXT NOT NULL, api_secret_enc TEXT NOT NULL
 );
 """
 
@@ -88,13 +93,13 @@ class SessionChatTest(unittest.TestCase):
             patch.object(db, "_engine", engine),
             patch.object(chat, "get_runner", get_runner),
             patch.object(uploads, "get_runner", get_runner),
-            patch.object(uploads, "UPLOAD_DIR", Path(tmp.name, "files")),
             patch.dict(os.environ, {"S3_BUCKET": ""}),
             patch.dict(app.dependency_overrides, {get_current_user: lambda: "u1"}),
         ):
             patcher.start()
             self.addCleanup(patcher.stop)
 
+        limiter.reset()  # tests share one client address
         app.state.session_service = self.agent
         app.state.session_locks = {}
         # Not a `with` block: that would run the lifespan, which connects to Postgres.
@@ -198,10 +203,38 @@ class SessionChatTest(unittest.TestCase):
         frames = self.upload("../../evil\\orders.csv")
         file_frame = next(d for e, d in frames if e == "file")
         self.assertEqual(file_frame["filename"], "orders.csv")
-        saved = list(uploads.UPLOAD_DIR.iterdir())
-        self.assertEqual(len(saved), 1)
-        self.assertTrue(saved[0].name.endswith("_orders.csv"))
-        self.assertEqual(saved[0].parent, uploads.UPLOAD_DIR)
+
+    def test_bad_uploads_are_refused_with_a_reason(self):
+        def post(name, raw):
+            files = {"file": (name, raw)}
+            return self.client.post("/api/sessions/s1/files", files=files)
+
+        broken = post("orders.xlsx", b"not a spreadsheet")
+        self.assertEqual(broken.status_code, 400)
+        self.assertIn("Couldn't read orders.xlsx", broken.json()["detail"])
+
+        with patch.object(uploads, "MAX_BYTES", 10):
+            self.assertEqual(post("orders.csv", b"id\n" + b"1\n" * 10).status_code, 413)
+
+    def test_undecryptable_fivetran_keys_mean_reconnect_not_a_crash(self):
+        def connected():
+            return self.client.get("/api/fivetran/status").json()["connected"]
+
+        save = "INSERT OR REPLACE INTO fivetran_credentials VALUES ('u1', ?, ?)"
+        self.assertFalse(connected())
+        self.sql.execute(save, (encrypt("key"), encrypt("secret")))
+        self.assertTrue(connected())
+
+        changed_secret = Fernet(Fernet.generate_key()).encrypt(b"key").decode()
+        self.sql.execute(save, (changed_secret, changed_secret))
+        self.assertFalse(connected())
+
+    def test_uploads_are_rate_limited(self):
+        codes = [
+            self.client.post("/api/sessions/s1/files", files={"file": ("a.txt", b"x")}).status_code
+            for _ in range(11)
+        ]
+        self.assertEqual(codes, [400] * 10 + [429])
 
     def test_delete_session_removes_session_and_uploads(self):
         self.agent.script = [event("Loaded.")]

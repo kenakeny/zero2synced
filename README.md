@@ -28,7 +28,7 @@ It also accepts CSV / Excel file uploads and can bring them into your destinatio
 
 | Layer | Tech |
 |---|---|
-| Agent | Google ADK + Gemini 3 (`gemini-3-pro-preview`) |
+| Agent | Google ADK + Gemini 3 (`gemini-3.5-flash`) |
 | Data pipelines | Fivetran MCP server (git submodule) |
 | Backend | FastAPI + uvicorn, Python 3.12 |
 | Auth | JWT (bcrypt passwords, Fernet-encrypted Fivetran keys at rest) |
@@ -102,7 +102,8 @@ fly deploy -a zero2synced
 Optional secrets you can also configure via `fly secrets set`:
 - `GEMINI_MODEL` — override the default Gemini model
 - `S3_BUCKET` — S3 bucket for CSV/Excel ingestion
-- `FERNET_KEY` — encryption key for storing user Fivetran credentials at rest
+- `FERNET_KEY` — encryption key for storing user Fivetran credentials at rest. Without it the key is derived from `JWT_SECRET`, so changing `JWT_SECRET` means users have to reconnect Fivetran
+- `AGENT_POOL_MAX` — how many Fivetran subprocesses (and agent turns) can run at once (default 5, sized for 1 GB of memory)
 
 ---
 

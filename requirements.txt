@@ -76,4 +76,5 @@ urllib3==2.7.0
 uvicorn==0.48.0
 watchdog==6.0.0
 websockets==15.0.1
+xlrd==2.0.2
 zipp==4.1.0

@@ -1,3 +1,4 @@
+import asyncio
 import json
 import uuid
 from pathlib import Path
@@ -12,14 +13,16 @@ from ..agent_pool import get_runner
 from ..ingestion import parse_file, upload_to_s3, build_agent_notification
 from ..schemas import UploadInfo
 from ..transcript import chat_title
+from ..app import limiter
 from .chat import APP_NAME, run_agent_turn
 
 router = APIRouter(tags=["uploads"])
 
-UPLOAD_DIR = Path("uploads")
+MAX_BYTES = 20 * 1024 * 1024
 
 
 @router.post("/sessions/{session_id}/files")
+@limiter.limit("10/minute")
 async def upload_file(
     session_id: str,
     file: UploadFile,
@@ -43,25 +46,21 @@ async def upload_file(
     if session is None:
         raise HTTPException(status_code=404, detail="Session not found")
 
-    raw = await file.read()
-    if len(raw) > 20 * 1024 * 1024:
+    raw = await file.read(MAX_BYTES + 1)  # never holds more than the limit in memory
+    if len(raw) > MAX_BYTES:
         raise HTTPException(status_code=413, detail="File too large (max 20 MB)")
 
     safe_name = Path((file.filename or "upload").replace("\\", "/")).name or "upload"
 
     try:
-        parsed = parse_file(safe_name, raw)
+        parsed = await asyncio.to_thread(parse_file, safe_name, raw)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
 
     file_id = str(uuid.uuid4())
 
-    # keep the original on disk (never in Postgres)
-    UPLOAD_DIR.mkdir(exist_ok=True)
-    (UPLOAD_DIR / f"{file_id}_{safe_name}").write_bytes(raw)
-
     s3_key = f"uploads/{session_id}/{file_id}.csv"
-    s3_uri = upload_to_s3(parsed.csv_bytes, s3_key)
+    s3_uri = await asyncio.to_thread(upload_to_s3, parsed.csv_bytes, s3_key)
     status = "uploaded_to_s3" if s3_uri else "context_only"
 
     engine = get_engine()

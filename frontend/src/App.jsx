@@ -19,6 +19,7 @@ const SUGGESTIONS = [
 export default function App() {
   const [user, setUser] = useState(null);
   const [authChecking, setAuthChecking] = useState(true);
+  const [unreachable, setUnreachable] = useState(false);
   const [ftConnected, setFtConnected] = useState(null); // null=unknown
   const [sessions, setSessions] = useState([]);
   const [activeId, setActiveId] = useState(null);
@@ -45,39 +46,49 @@ export default function App() {
     }
   }, []);
 
-  // Validate any stored token on load; log out automatically on 401 anywhere.
+  // Validate any stored token. Only a 401 means it's bad, and that logs out by
+  // itself; on any other failure keep the token and offer a retry.
+  async function checkLogin() {
+    setUnreachable(false);
+    setAuthChecking(true);
+    try {
+      if (token.get()) setUser(await auth.me());
+    } catch (e) {
+      if (e.status !== 401) setUnreachable(true);
+    } finally {
+      setAuthChecking(false);
+    }
+  }
+
   useEffect(() => {
     setUnauthorizedHandler(logout);
-
-    (async () => {
-      if (!token.get()) {
-        setAuthChecking(false);
-        return;
-      }
-      try {
-        const me = await auth.me();
-        setUser(me);
-      } catch {
-        token.clear();
-      } finally {
-        setAuthChecking(false);
-      }
-    })();
+    checkLogin();
   }, []);
 
   // Once authenticated: check Fivetran connection and load sessions.
   useEffect(() => {
     if (!user) return;
+    let stale = false;
     (async () => {
       try {
         const { connected } = await fivetran.status();
-        setFtConnected(connected);
-      } catch {
-        setFtConnected(false);
+        if (!stale) setFtConnected(connected);
+      } catch (e) {
+        if (!stale && e.status !== 401) setUnreachable(true);
       }
     })();
     loadSessions();
+    return () => { stale = true; };
   }, [user, loadSessions]);
+
+  // On the window: opening the drawer hides the button that had focus, so key
+  // presses no longer pass through the app's own elements.
+  useEffect(() => {
+    if (!menuOpen) return;
+    const onKey = (e) => { if (e.key === "Escape") setMenuOpen(false); };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [menuOpen]);
 
   function logout() {
     abortRef.current?.abort();
@@ -85,6 +96,7 @@ export default function App() {
     token.clear();
     newChat();
     setBusy(false);
+    setUnreachable(false);
     setUser(null);
     setFtConnected(null);
     setSessions([]);
@@ -315,6 +327,23 @@ export default function App() {
     );
   }
 
+  if (unreachable) {
+    return (
+      <div className="auth">
+        <div className="auth-card" role="alert">
+          <h1 className="auth-title">Can't reach the server</h1>
+          <p className="auth-sub">You're still signed in. Check your connection and try again.</p>
+          <div className="auth-form">
+            <button className="auth-submit" onClick={checkLogin}>Try again</button>
+          </div>
+          <div className="auth-switch">
+            <button type="button" onClick={logout}>Sign out</button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   if (!user) {
     return <AuthScreen onAuthed={(u) => setUser(u)} />;
   }
@@ -338,8 +367,7 @@ export default function App() {
   }
 
   return (
-    <div className={menuOpen ? "app menu-open" : "app"}
-      onKeyDown={(e) => { if (e.key === "Escape") setMenuOpen(false); }}>
+    <div className={menuOpen ? "app menu-open" : "app"}>
       <Sidebar
         busy={busy}
         onClose={() => setMenuOpen(false)}

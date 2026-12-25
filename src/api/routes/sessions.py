@@ -6,6 +6,7 @@ from ..db import get_engine, backfill_session_title
 from ..auth import get_current_user, assert_session_owner
 from ..schemas import SessionInfo, HistoryMessage
 from ..transcript import chat_title, history_messages
+from ..app import limiter
 
 router = APIRouter(tags=["sessions"])
 
@@ -13,6 +14,7 @@ APP_NAME = "Zero-to-Synced"
 
 
 @router.post("/sessions")
+@limiter.limit("30/minute")
 async def create_session(request: Request, user_id: str = Depends(get_current_user)):
     from ..app import get_session_service
 
